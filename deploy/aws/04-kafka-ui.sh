@@ -16,6 +16,9 @@
 # e imagen, grupo de seguridad, target group c360-kafka-ui + listener TCP 8088, log group, task definition
 # kafka-ui-task (revision nueva en cada ejecucion), servicio kafka-ui-service y las rutas ANY /kafka-ui y
 # /kafka-ui/{proxy+}. Requiere Docker local para construir la imagen.
+# Los secretos de cliente OAuth2 (Cognito y Entra) van a SSM Parameter Store como SecureString
+# (/camisetas360/kafka-ui/*) y la task definition los referencia con 'secrets' (valueFrom): no quedan en
+# texto plano en la task definition. Requiere ssm:PutParameter (script) y ssm:GetParameters (LabRole).
 #
 #   bash 04-kafka-ui.sh
 #   COGNITO_ISSUER_URI=https://cognito-idp.us-east-1.amazonaws.com/<pool>   (por defecto el pool del proyecto)
@@ -49,6 +52,7 @@ COGNITO_CLIENT_NAME=camisetas360-kafka-ui
 ADMIN_GROUP=ADMIN
 TAG_KEY=Project
 TAG_VALUE=camisetas360
+SSM_PREFIX=/camisetas360/kafka-ui
 COGNITO_ISSUER_URI="${COGNITO_ISSUER_URI:-https://cognito-idp.us-east-1.amazonaws.com/us-east-1_SmfKHFzMK}"
 ENTRA_TENANT_ID="${ENTRA_TENANT_ID:-e5372bf0-c5e3-4286-887c-79069f209c1f}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -201,6 +205,19 @@ else
   log "= listener TCP ${NLB_PORT}"
 fi
 
+# --- Secretos en SSM Parameter Store -------------------------------------------------------
+# SecureString con la clave administrada aws/ssm; ECS los inyecta como variables al arrancar el contenedor.
+# Se llama directo (no en $(...), donde set -e no aplica) para que un fallo de SSM corte el script.
+SECRETS=()
+put_secret() { # variable-del-contenedor parametro valor
+  aws ssm put-parameter --name "${SSM_PREFIX}/$2" --type SecureString --value "$3" --overwrite >/dev/null \
+    || fail "no se pudo guardar ${SSM_PREFIX}/$2 en SSM (permiso ssm:PutParameter?)"
+  SECRETS+=("$1" "arn:aws:ssm:${REGION}:${ACCOUNT_ID}:parameter${SSM_PREFIX}/$2")
+  log "= secreto ${SSM_PREFIX}/$2 (SecureString)"
+}
+put_secret KAFKA_UI_COGNITO_CLIENT_SECRET cognito-client-secret "${CLIENT_SECRET}"
+${ENTRA_ENABLED} && put_secret KAFKA_UI_ENTRA_CLIENT_SECRET entra-client-secret "${KAFKA_UI_ENTRA_CLIENT_SECRET}"
+
 # --- Logs + task definition ---------------------------------------------------------------
 aws logs create-log-group --log-group-name "${LOG_GROUP}" 2>/dev/null && log "+ log group ${LOG_GROUP}" || true
 
@@ -215,19 +232,21 @@ ENV_VARS=(
   KAFKA_UI_BASE_URL "${BASE_URL}"
   COGNITO_ISSUER_URI "${COGNITO_ISSUER_URI}"
   KAFKA_UI_COGNITO_CLIENT_ID "${CLIENT_ID}"
-  KAFKA_UI_COGNITO_CLIENT_SECRET "${CLIENT_SECRET}"
   KAFKA_UI_COGNITO_LOGOUT_URL "${HOSTED_UI}/logout"
   DYNAMIC_CONFIG_ENABLED false
   JAVA_OPTS "-XX:MaxRAMPercentage=75"
 )
 if ${ENTRA_ENABLED}; then
-  ENV_VARS+=(KAFKA_UI_ENTRA_CLIENT_ID "${KAFKA_UI_ENTRA_CLIENT_ID}" KAFKA_UI_ENTRA_CLIENT_SECRET "${KAFKA_UI_ENTRA_CLIENT_SECRET}"
-             ENTRA_TENANT_ID "${ENTRA_TENANT_ID}")
+  ENV_VARS+=(KAFKA_UI_ENTRA_CLIENT_ID "${KAFKA_UI_ENTRA_CLIENT_ID}" ENTRA_TENANT_ID "${ENTRA_TENANT_ID}")
 fi
 ENV_JSON=""
 for ((i = 0; i < ${#ENV_VARS[@]}; i += 2)); do
   case "${ENV_VARS[i+1]}" in *'"'*|*'\'*) fail "valor con comillas o \\ en ${ENV_VARS[i]}";; esac
   ENV_JSON+="${ENV_JSON:+,}{\"name\":\"${ENV_VARS[i]}\",\"value\":\"${ENV_VARS[i+1]}\"}"
+done
+SECRETS_JSON=""
+for ((i = 0; i < ${#SECRETS[@]}; i += 2)); do
+  SECRETS_JSON+="${SECRETS_JSON:+,}{\"name\":\"${SECRETS[i]}\",\"valueFrom\":\"${SECRETS[i+1]}\"}"
 done
 # JSON en linea (no archivo temporal): el AWS CLI de Windows no ve las rutas /tmp de Git Bash.
 TD_JSON="$(cat <<JSON
@@ -245,6 +264,7 @@ TD_JSON="$(cat <<JSON
     "essential": true,
     "portMappings": [{"containerPort": ${CONTAINER_PORT}, "protocol": "tcp"}],
     "environment": [${ENV_JSON}],
+    "secrets": [${SECRETS_JSON}],
     "logConfiguration": {
       "logDriver": "awslogs",
       "options": {"awslogs-group": "${LOG_GROUP}", "awslogs-region": "${REGION}", "awslogs-stream-prefix": "ecs"}

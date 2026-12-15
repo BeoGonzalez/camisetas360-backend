@@ -11,6 +11,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.server.reactive.ServerHttpResponse;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.oauth2.client.authentication.OAuth2AuthenticationToken;
 import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.server.WebFilter;
@@ -25,7 +26,9 @@ import reactor.core.publisher.Mono;
  * no traiga el rol exigido en el claim de su proveedor: {@code cognito:groups} para Cognito y
  * {@code roles} (app roles) para Entra ID. Un proveedor sin claim configurado se rechaza siempre.
  *
- * <p>Las peticiones sin sesion siguen su curso: Spring Security las redirige al login. Quedan fuera del
+ * <p>Cerrado por defecto: cualquier otra autenticacion (form login, basic, etc.) tambien recibe 403, por si un
+ * cambio de configuracion de la UI la habilitara. Las peticiones sin sesion (o con sesion anonima) siguen
+ * su curso: Spring Security las redirige al login. Quedan fuera del
  * filtro el login, el callback OAuth2, el logout (para poder cambiar de cuenta) y el health check del NLB.
  */
 public class AdminOnlyWebFilter implements WebFilter, Ordered {
@@ -64,7 +67,8 @@ public class AdminOnlyWebFilter implements WebFilter, Ordered {
             return chain.filter(exchange);
         }
         return exchange.getPrincipal()
-                .map(principal -> !(principal instanceof OAuth2AuthenticationToken token) || isAdmin(token))
+                .map(principal -> principal instanceof AnonymousAuthenticationToken
+                        || (principal instanceof OAuth2AuthenticationToken token && isAdmin(token)))
                 .defaultIfEmpty(true)
                 .flatMap(allowed -> allowed ? chain.filter(exchange) : forbid(exchange));
     }

@@ -13,6 +13,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.oauth2.client.authentication.OAuth2AuthenticationToken;
@@ -83,9 +84,16 @@ class AdminOnlyWebFilterTest {
     }
 
     @Test
-    void otroTipoDeAutenticacionNoSeFiltra() {
-        var basic = new UsernamePasswordAuthenticationToken("u", "p", AuthorityUtils.NO_AUTHORITIES);
-        assertThat(run("/kafka-ui/", basic)).isNull();
+    void sesionAnonimaSigueAlLoginDeSpringSecurity() {
+        var anonima = new AnonymousAuthenticationToken("clave", "anonymousUser",
+                AuthorityUtils.createAuthorityList("ROLE_ANONYMOUS"));
+        assertThat(run("/kafka-ui/api/clusters", anonima)).isNull();
+    }
+
+    @Test
+    void otroTipoDeAutenticacionRecibe403() {
+        var basic = new UsernamePasswordAuthenticationToken("u", "p", AuthorityUtils.createAuthorityList("ROLE_ADMIN"));
+        assertThat(run("/kafka-ui/", basic)).isEqualTo(FORBIDDEN);
     }
 
     @ParameterizedTest
