@@ -10,9 +10,24 @@
 FROM maven:3.9.9-eclipse-temurin-17 AS admin-gate
 WORKDIR /build
 COPY admin-gate/pom.xml .
-RUN mvn -B -ntp -q dependency:go-offline
+# Reintentos: Maven Central puede responder 429/rate-limit en CI.
+RUN set -eu; \
+    for i in 1 2 3 4 5; do \
+      if mvn -B -ntp dependency:go-offline; then exit 0; fi; \
+      echo "mvn dependency:go-offline failed (attempt $i/5), retrying..."; \
+      sleep $((i * 15)); \
+    done; \
+    echo "mvn dependency:go-offline failed after retries"; \
+    exit 1
 COPY admin-gate/src src
-RUN mvn -B -ntp -q package
+RUN set -eu; \
+    for i in 1 2 3; do \
+      if mvn -B -ntp package; then exit 0; fi; \
+      echo "mvn package failed (attempt $i/3), retrying..."; \
+      sleep $((i * 10)); \
+    done; \
+    echo "mvn package failed after retries"; \
+    exit 1
 
 FROM provectuslabs/kafka-ui:v0.7.2
 COPY kafka-ui.yml entra.yml /etc/kafkaui/
