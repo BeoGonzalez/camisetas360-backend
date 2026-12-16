@@ -204,11 +204,17 @@ jobs:
         run: |
           set -euo pipefail
 
-          bash ./mvnw \
-            -B \
-            -ntp \
-            clean verify \
-            2>&1 | tee ci-verify.log
+          mvn_ok=0
+          for mvn_try in 1 2 3 4 5; do
+            if bash ./mvnw -B -ntp clean verify 2>&1 | tee ci-verify.log; then mvn_ok=1; break; fi
+            if grep -qE "429|Too Many Requests|Could not transfer artifact|Could not resolve|Non-resolvable|Connection (reset|timed out|refused)|status code: 5" ci-verify.log; then
+              echo "::warning::Maven fallo por error de red/429 (intento ${mvn_try}/5), reintentando en $((mvn_try*30))s..."
+              sleep $((mvn_try*30 + RANDOM % 15))
+              continue
+            fi
+            break
+          done
+          [ "${mvn_ok}" -eq 1 ]
 
       # ----------------------------------------------------------
       # Coverage evidence must actually exist.
@@ -449,7 +455,17 @@ jobs:
         run: |
           set -euo pipefail
 
-          bash ./mvnw -B -ntp clean verify 2>&1 | tee ci-verify.log
+          mvn_ok=0
+          for mvn_try in 1 2 3 4 5; do
+            if bash ./mvnw -B -ntp clean verify 2>&1 | tee ci-verify.log; then mvn_ok=1; break; fi
+            if grep -qE "429|Too Many Requests|Could not transfer artifact|Could not resolve|Non-resolvable|Connection (reset|timed out|refused)|status code: 5" ci-verify.log; then
+              echo "::warning::Maven fallo por error de red/429 (intento ${mvn_try}/5), reintentando en $((mvn_try*30))s..."
+              sleep $((mvn_try*30 + RANDOM % 15))
+              continue
+            fi
+            break
+          done
+          [ "${mvn_ok}" -eq 1 ]
 
           test -s target/site/jacoco/jacoco.xml
           test -s target/telemetria-lambda-0.0.1-SNAPSHOT.jar
@@ -577,7 +593,17 @@ jobs:
         working-directory: deploy/ecs/kafka-ui/admin-gate
         run: |
           set -euo pipefail
-          bash ./mvnw -B -ntp clean verify 2>&1 | tee ci-verify.log
+          mvn_ok=0
+          for mvn_try in 1 2 3 4 5; do
+            if bash ./mvnw -B -ntp clean verify 2>&1 | tee ci-verify.log; then mvn_ok=1; break; fi
+            if grep -qE "429|Too Many Requests|Could not transfer artifact|Could not resolve|Non-resolvable|Connection (reset|timed out|refused)|status code: 5" ci-verify.log; then
+              echo "::warning::Maven fallo por error de red/429 (intento ${mvn_try}/5), reintentando en $((mvn_try*30))s..."
+              sleep $((mvn_try*30 + RANDOM % 15))
+              continue
+            fi
+            break
+          done
+          [ "${mvn_ok}" -eq 1 ]
 
       - name: Verify only ADMIN accounts enter UI for Apache Kafka
         run: |
@@ -704,13 +730,17 @@ jobs:
         run: |
           set -euo pipefail
 
-          bash orders/mvnw \
-            -B \
-            -ntp \
-            -f tests/messaging/pom.xml \
-            -Prabbit \
-            clean verify \
-            2>&1 | tee tests/messaging/ci-verify.log
+          mvn_ok=0
+          for mvn_try in 1 2 3 4 5; do
+            if bash orders/mvnw -B -ntp -f tests/messaging/pom.xml -Prabbit clean verify 2>&1 | tee tests/messaging/ci-verify.log; then mvn_ok=1; break; fi
+            if grep -qE "429|Too Many Requests|Could not transfer artifact|Could not resolve|Non-resolvable|Connection (reset|timed out|refused)|status code: 5" tests/messaging/ci-verify.log; then
+              echo "::warning::Maven fallo por error de red/429 (intento ${mvn_try}/5), reintentando en $((mvn_try*30))s..."
+              sleep $((mvn_try*30 + RANDOM % 15))
+              continue
+            fi
+            break
+          done
+          [ "${mvn_ok}" -eq 1 ]
 
       - name: Verify RabbitMQ deployment contract
         run: python3 tests/security/test_deployment_contract.py
@@ -888,11 +918,11 @@ jobs:
           set -euo pipefail
 
           mvn_ok=0
-          for mvn_try in 1 2 3; do
+          for mvn_try in 1 2 3 4 5; do
             if bash orders/mvnw -B -ntp -f tests/e2e/pom.xml -Pe2e clean verify 2>&1 | tee tests/e2e/ci-verify.log; then mvn_ok=1; break; fi
             if grep -qE "429|Too Many Requests|Could not transfer artifact|Could not resolve|Non-resolvable|Connection (reset|timed out|refused)|status code: 5" tests/e2e/ci-verify.log; then
-              echo "::warning::Maven fallo por error de red/429 (intento ${mvn_try}/3), reintentando en $((mvn_try*20))s..."
-              sleep $((mvn_try*20))
+              echo "::warning::Maven fallo por error de red/429 (intento ${mvn_try}/5), reintentando en $((mvn_try*30))s..."
+              sleep $((mvn_try*30 + RANDOM % 15))
               continue
             fi
             break
