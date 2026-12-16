@@ -26,6 +26,9 @@ defaults:
 
 env:
   JAVA_VERSION: "21"
+  # Reintentos ante 429/rate-limit de Maven Central (muchos jobs en paralelo). Lo recoge Maven 3.9+.
+  MAVEN_OPTS: "-Dmaven.wagon.http.retryHandler.count=5 -Dmaven.wagon.http.retryHandler.class=default -Dmaven.wagon.http.retryHandler.requestSentEnabled=true -Dmaven.wagon.httpconnectionManager.ttlSeconds=120"
+  MAVEN_ARGS: "--batch-mode --no-transfer-progress -Daether.connector.http.retryHandler.count=5 -Daether.connector.http.retryHandler.interval=5000 -Dmaven.wagon.http.retryHandler.count=5"
 
 jobs:
 
@@ -884,13 +887,17 @@ jobs:
         run: |
           set -euo pipefail
 
-          bash orders/mvnw \
-            -B \
-            -ntp \
-            -f tests/e2e/pom.xml \
-            -Pe2e \
-            clean verify \
-            2>&1 | tee tests/e2e/ci-verify.log
+          mvn_ok=0
+          for mvn_try in 1 2 3; do
+            if bash orders/mvnw -B -ntp -f tests/e2e/pom.xml -Pe2e clean verify 2>&1 | tee tests/e2e/ci-verify.log; then mvn_ok=1; break; fi
+            if grep -qE "429|Too Many Requests|Could not transfer artifact|Could not resolve|Non-resolvable|Connection (reset|timed out|refused)|status code: 5" tests/e2e/ci-verify.log; then
+              echo "::warning::Maven fallo por error de red/429 (intento ${mvn_try}/3), reintentando en $((mvn_try*20))s..."
+              sleep $((mvn_try*20))
+              continue
+            fi
+            break
+          done
+          [ "${mvn_ok}" -eq 1 ]
 
       - name: Upload E2E results and service logs
         if: ${{ always() }}
