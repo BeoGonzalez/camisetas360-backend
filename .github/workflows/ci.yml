@@ -100,53 +100,75 @@ jobs:
             ${{ matrix.service }}/pom.xml
             ${{ matrix.service }}/.mvn/wrapper/maven-wrapper.properties
 
-      # El wrapper descarga Maven con wget/curl sin reintentos: un corte de Maven Central tumbaba el job.
-      # Todos los mvnw usan la misma distribucion (3.9.16), asi que basta calentarla una vez por job.
+      - name: Cache Maven distribution
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ runner.os }}-3.9.16
+
+      - name: Cache Maven distribution
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ runner.os }}-3.9.16
+
+      # El wrapper descarga Maven con wget/curl sin reintentos: un rate-limit/caida de Maven Central tumbaba el job.
+      # Todos los mvnw usan la misma distribucion (3.9.16), asi que basta instalarla una vez por job.
+      # Instalamos directo en la ruta que espera el wrapper (hash de la distributionUrl) para que no descargue.
       - name: Download Maven distribution (with retries)
         run: |
           set -euo pipefail
 
-            MAVEN_VERSION=3.9.16
-            ZIP="apache-maven-${MAVEN_VERSION}-bin.zip"
-            URLS=(
-              "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/${ZIP}"
-              "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/${ZIP}"
-            )
+          MAVEN_VERSION=3.9.16
+          ZIP="apache-maven-${MAVEN_VERSION}-bin.zip"
+          URL="https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/${ZIP}"
+          DIST_HASH=$(python3 -c "u='${URL}'; h=0
+          for c in u:
+              h=(h*31+ord(c))%4294967296
+          print(format(h,'x'))")
+          MAVEN_HOME="${HOME}/.m2/wrapper/dists/apache-maven-${MAVEN_VERSION}-bin/${DIST_HASH}"
+          if [ -x "${MAVEN_HOME}/bin/mvn" ]; then
+            echo "Maven ${MAVEN_VERSION} ya disponible en ${MAVEN_HOME}"
+            exit 0
+          fi
 
-            download_zip() {
-              local dest="$1"
-              local tmp="${dest}.part"
-              mkdir -p "$(dirname "$dest")"
-              for url in "${URLS[@]}"; do
-                if curl -fsSL --retry 2 --retry-delay 5 --connect-timeout 20 -o "$tmp" "$url"; then
-                  mv -f "$tmp" "$dest"
-                  return 0
-                fi
-                rm -f "$tmp" 2>/dev/null || true
-              done
-              return 1
-            }
+          URLS=(
+            "$URL"
+            "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/${ZIP}"
+          )
 
-            for intento in 1 2 3 4 5; do
-              if bash orders/mvnw -q --version >/dev/null; then exit 0; fi
-              echo "::warning::Fallo la descarga de Maven (intento ${intento}/5); reintentando con mirror..."
-              dist_dir="$(find ~/.m2/wrapper/dists -maxdepth 2 -type d -name "apache-maven-${MAVEN_VERSION}-bin" 2>/dev/null | head -n 1 || true)"
-              if [ -n "$dist_dir" ]; then
-                download_zip "${dist_dir}/${ZIP}" || true
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+
+          download_zip() {
+            local dest="$1"
+            for url in "${URLS[@]}"; do
+              echo "Descargando ${url}"
+              if curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors --connect-timeout 30 -o "$dest" "$url"; then
+                return 0
               fi
-              rm -rf ~/.m2/wrapper/dists/apache-maven-*/*/*.zip.part 2>/dev/null || true
-              sleep $((intento * 10))
+              rm -f "$dest" 2>/dev/null || true
+              sleep 5
             done
+            return 1
+          }
 
-            # Ultimo intento: precarga manual en la ruta esperada por el wrapper y reintenta.
-            dist_dir="$(find ~/.m2/wrapper/dists -maxdepth 2 -type d -name "apache-maven-${MAVEN_VERSION}-bin" 2>/dev/null | head -n 1 || true)"
-            if [ -z "$dist_dir" ]; then
-              dist_dir="$HOME/.m2/wrapper/dists/apache-maven-${MAVEN_VERSION}-bin/manual"
+          for intento in 1 2 3; do
+            if download_zip "${tmp}/${ZIP}"; then
+              rm -rf "${MAVEN_HOME}" "${tmp}/unpack"
+              mkdir -p "$(dirname "${MAVEN_HOME}")" "${tmp}/unpack"
+              unzip -q "${tmp}/${ZIP}" -d "${tmp}/unpack"
+              mv "${tmp}/unpack/apache-maven-${MAVEN_VERSION}" "${MAVEN_HOME}"
+              rm -rf "${tmp}/unpack" "${tmp:?}/${ZIP}"
+              echo "Maven ${MAVEN_VERSION} instalado en ${MAVEN_HOME}"
+              exit 0
             fi
-            download_zip "${dist_dir}/${ZIP}" || true
-            if bash orders/mvnw -q --version >/dev/null; then exit 0; fi
-            echo "::error::No se pudo descargar Maven desde repo.maven.apache.org ni archive.apache.org"
-            exit 1
+            echo "::warning::Fallo la descarga de Maven (intento ${intento}/3); reintentando..."
+            sleep $((intento * 20))
+          done
+
+          echo "::error::No se pudo descargar Maven desde repo.maven.apache.org ni archive.apache.org"
+          exit 1
 
       - name: Show Java and Maven versions
         working-directory: ${{ matrix.service }}
@@ -349,53 +371,75 @@ jobs:
             telemetria/pom.xml
             telemetria/.mvn/wrapper/maven-wrapper.properties
 
-      # El wrapper descarga Maven con wget/curl sin reintentos: un corte de Maven Central tumbaba el job.
-      # Todos los mvnw usan la misma distribucion (3.9.16), asi que basta calentarla una vez por job.
+      - name: Cache Maven distribution
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ runner.os }}-3.9.16
+
+      - name: Cache Maven distribution
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ runner.os }}-3.9.16
+
+      # El wrapper descarga Maven con wget/curl sin reintentos: un rate-limit/caida de Maven Central tumbaba el job.
+      # Todos los mvnw usan la misma distribucion (3.9.16), asi que basta instalarla una vez por job.
+      # Instalamos directo en la ruta que espera el wrapper (hash de la distributionUrl) para que no descargue.
       - name: Download Maven distribution (with retries)
         run: |
           set -euo pipefail
 
-            MAVEN_VERSION=3.9.16
-            ZIP="apache-maven-${MAVEN_VERSION}-bin.zip"
-            URLS=(
-              "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/${ZIP}"
-              "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/${ZIP}"
-            )
+          MAVEN_VERSION=3.9.16
+          ZIP="apache-maven-${MAVEN_VERSION}-bin.zip"
+          URL="https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/${ZIP}"
+          DIST_HASH=$(python3 -c "u='${URL}'; h=0
+          for c in u:
+              h=(h*31+ord(c))%4294967296
+          print(format(h,'x'))")
+          MAVEN_HOME="${HOME}/.m2/wrapper/dists/apache-maven-${MAVEN_VERSION}-bin/${DIST_HASH}"
+          if [ -x "${MAVEN_HOME}/bin/mvn" ]; then
+            echo "Maven ${MAVEN_VERSION} ya disponible en ${MAVEN_HOME}"
+            exit 0
+          fi
 
-            download_zip() {
-              local dest="$1"
-              local tmp="${dest}.part"
-              mkdir -p "$(dirname "$dest")"
-              for url in "${URLS[@]}"; do
-                if curl -fsSL --retry 2 --retry-delay 5 --connect-timeout 20 -o "$tmp" "$url"; then
-                  mv -f "$tmp" "$dest"
-                  return 0
-                fi
-                rm -f "$tmp" 2>/dev/null || true
-              done
-              return 1
-            }
+          URLS=(
+            "$URL"
+            "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/${ZIP}"
+          )
 
-            for intento in 1 2 3 4 5; do
-              if bash orders/mvnw -q --version >/dev/null; then exit 0; fi
-              echo "::warning::Fallo la descarga de Maven (intento ${intento}/5); reintentando con mirror..."
-              dist_dir="$(find ~/.m2/wrapper/dists -maxdepth 2 -type d -name "apache-maven-${MAVEN_VERSION}-bin" 2>/dev/null | head -n 1 || true)"
-              if [ -n "$dist_dir" ]; then
-                download_zip "${dist_dir}/${ZIP}" || true
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+
+          download_zip() {
+            local dest="$1"
+            for url in "${URLS[@]}"; do
+              echo "Descargando ${url}"
+              if curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors --connect-timeout 30 -o "$dest" "$url"; then
+                return 0
               fi
-              rm -rf ~/.m2/wrapper/dists/apache-maven-*/*/*.zip.part 2>/dev/null || true
-              sleep $((intento * 10))
+              rm -f "$dest" 2>/dev/null || true
+              sleep 5
             done
+            return 1
+          }
 
-            # Ultimo intento: precarga manual en la ruta esperada por el wrapper y reintenta.
-            dist_dir="$(find ~/.m2/wrapper/dists -maxdepth 2 -type d -name "apache-maven-${MAVEN_VERSION}-bin" 2>/dev/null | head -n 1 || true)"
-            if [ -z "$dist_dir" ]; then
-              dist_dir="$HOME/.m2/wrapper/dists/apache-maven-${MAVEN_VERSION}-bin/manual"
+          for intento in 1 2 3; do
+            if download_zip "${tmp}/${ZIP}"; then
+              rm -rf "${MAVEN_HOME}" "${tmp}/unpack"
+              mkdir -p "$(dirname "${MAVEN_HOME}")" "${tmp}/unpack"
+              unzip -q "${tmp}/${ZIP}" -d "${tmp}/unpack"
+              mv "${tmp}/unpack/apache-maven-${MAVEN_VERSION}" "${MAVEN_HOME}"
+              rm -rf "${tmp}/unpack" "${tmp:?}/${ZIP}"
+              echo "Maven ${MAVEN_VERSION} instalado en ${MAVEN_HOME}"
+              exit 0
             fi
-            download_zip "${dist_dir}/${ZIP}" || true
-            if bash orders/mvnw -q --version >/dev/null; then exit 0; fi
-            echo "::error::No se pudo descargar Maven desde repo.maven.apache.org ni archive.apache.org"
-            exit 1
+            echo "::warning::Fallo la descarga de Maven (intento ${intento}/3); reintentando..."
+            sleep $((intento * 20))
+          done
+
+          echo "::error::No se pudo descargar Maven desde repo.maven.apache.org ni archive.apache.org"
+          exit 1
 
       - name: Verify telemetria Lambda
         working-directory: telemetria
@@ -456,51 +500,73 @@ jobs:
             deploy/ecs/kafka-ui/admin-gate/pom.xml
             deploy/ecs/kafka-ui/admin-gate/.mvn/wrapper/maven-wrapper.properties
 
-      # El wrapper descarga Maven con wget/curl sin reintentos: un corte de Maven Central tumbaba el job.
-      # Todos los mvnw usan la misma distribucion (3.9.16), asi que basta calentarla una vez por job.
+      - name: Cache Maven distribution
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ runner.os }}-3.9.16
+
+      - name: Cache Maven distribution
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ runner.os }}-3.9.16
+
+      # El wrapper descarga Maven con wget/curl sin reintentos: un rate-limit/caida de Maven Central tumbaba el job.
+      # Todos los mvnw usan la misma distribucion (3.9.16), asi que basta instalarla una vez por job.
+      # Instalamos directo en la ruta que espera el wrapper (hash de la distributionUrl) para que no descargue.
       - name: Download Maven distribution (with retries)
         run: |
           set -euo pipefail
 
           MAVEN_VERSION=3.9.16
           ZIP="apache-maven-${MAVEN_VERSION}-bin.zip"
+          URL="https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/${ZIP}"
+          DIST_HASH=$(python3 -c "u='${URL}'; h=0
+          for c in u:
+              h=(h*31+ord(c))%4294967296
+          print(format(h,'x'))")
+          MAVEN_HOME="${HOME}/.m2/wrapper/dists/apache-maven-${MAVEN_VERSION}-bin/${DIST_HASH}"
+          if [ -x "${MAVEN_HOME}/bin/mvn" ]; then
+            echo "Maven ${MAVEN_VERSION} ya disponible en ${MAVEN_HOME}"
+            exit 0
+          fi
+
           URLS=(
-            "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/${ZIP}"
+            "$URL"
             "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/${ZIP}"
           )
 
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+
           download_zip() {
             local dest="$1"
-            local tmp="${dest}.part"
-            mkdir -p "$(dirname "$dest")"
             for url in "${URLS[@]}"; do
-              if curl -fsSL --retry 2 --retry-delay 5 --connect-timeout 20 -o "$tmp" "$url"; then
-                mv -f "$tmp" "$dest"
+              echo "Descargando ${url}"
+              if curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors --connect-timeout 30 -o "$dest" "$url"; then
                 return 0
               fi
-              rm -f "$tmp" 2>/dev/null || true
+              rm -f "$dest" 2>/dev/null || true
+              sleep 5
             done
             return 1
           }
 
-          for intento in 1 2 3 4 5; do
-            if bash orders/mvnw -q --version >/dev/null; then exit 0; fi
-            echo "::warning::Fallo la descarga de Maven (intento ${intento}/5); reintentando con mirror..."
-            dist_dir="$(find ~/.m2/wrapper/dists -maxdepth 2 -type d -name "apache-maven-${MAVEN_VERSION}-bin" 2>/dev/null | head -n 1 || true)"
-            if [ -n "$dist_dir" ]; then
-              download_zip "${dist_dir}/${ZIP}" || true
+          for intento in 1 2 3; do
+            if download_zip "${tmp}/${ZIP}"; then
+              rm -rf "${MAVEN_HOME}" "${tmp}/unpack"
+              mkdir -p "$(dirname "${MAVEN_HOME}")" "${tmp}/unpack"
+              unzip -q "${tmp}/${ZIP}" -d "${tmp}/unpack"
+              mv "${tmp}/unpack/apache-maven-${MAVEN_VERSION}" "${MAVEN_HOME}"
+              rm -rf "${tmp}/unpack" "${tmp:?}/${ZIP}"
+              echo "Maven ${MAVEN_VERSION} instalado en ${MAVEN_HOME}"
+              exit 0
             fi
-            rm -rf ~/.m2/wrapper/dists/apache-maven-*/*/*.zip.part 2>/dev/null || true
-            sleep $((intento * 10))
+            echo "::warning::Fallo la descarga de Maven (intento ${intento}/3); reintentando..."
+            sleep $((intento * 20))
           done
 
-          # Ultimo intento: precarga manual en la ruta esperada por el wrapper y reintenta.
-          dist_dir="$(find ~/.m2/wrapper/dists -maxdepth 2 -type d -name "apache-maven-${MAVEN_VERSION}-bin" 2>/dev/null | head -n 1 || true)"
-          if [ -z "$dist_dir" ]; then
-            dist_dir="$HOME/.m2/wrapper/dists/apache-maven-${MAVEN_VERSION}-bin/manual"
-          fi
-          download_zip "${dist_dir}/${ZIP}" || true
-          if bash orders/mvnw -q --version >/dev/null; then exit 0; fi
           echo "::error::No se pudo descargar Maven desde repo.maven.apache.org ni archive.apache.org"
           exit 1
 
@@ -556,51 +622,73 @@ jobs:
             orders/pom.xml
             orders/.mvn/wrapper/maven-wrapper.properties
 
-      # El wrapper descarga Maven con wget/curl sin reintentos: un corte de Maven Central tumbaba el job.
-      # Todos los mvnw usan la misma distribucion (3.9.16), asi que basta calentarla una vez por job.
+      - name: Cache Maven distribution
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ runner.os }}-3.9.16
+
+      - name: Cache Maven distribution
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ runner.os }}-3.9.16
+
+      # El wrapper descarga Maven con wget/curl sin reintentos: un rate-limit/caida de Maven Central tumbaba el job.
+      # Todos los mvnw usan la misma distribucion (3.9.16), asi que basta instalarla una vez por job.
+      # Instalamos directo en la ruta que espera el wrapper (hash de la distributionUrl) para que no descargue.
       - name: Download Maven distribution (with retries)
         run: |
           set -euo pipefail
 
           MAVEN_VERSION=3.9.16
           ZIP="apache-maven-${MAVEN_VERSION}-bin.zip"
+          URL="https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/${ZIP}"
+          DIST_HASH=$(python3 -c "u='${URL}'; h=0
+          for c in u:
+              h=(h*31+ord(c))%4294967296
+          print(format(h,'x'))")
+          MAVEN_HOME="${HOME}/.m2/wrapper/dists/apache-maven-${MAVEN_VERSION}-bin/${DIST_HASH}"
+          if [ -x "${MAVEN_HOME}/bin/mvn" ]; then
+            echo "Maven ${MAVEN_VERSION} ya disponible en ${MAVEN_HOME}"
+            exit 0
+          fi
+
           URLS=(
-            "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/${ZIP}"
+            "$URL"
             "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/${ZIP}"
           )
 
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+
           download_zip() {
             local dest="$1"
-            local tmp="${dest}.part"
-            mkdir -p "$(dirname "$dest")"
             for url in "${URLS[@]}"; do
-              if curl -fsSL --retry 2 --retry-delay 5 --connect-timeout 20 -o "$tmp" "$url"; then
-                mv -f "$tmp" "$dest"
+              echo "Descargando ${url}"
+              if curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors --connect-timeout 30 -o "$dest" "$url"; then
                 return 0
               fi
-              rm -f "$tmp" 2>/dev/null || true
+              rm -f "$dest" 2>/dev/null || true
+              sleep 5
             done
             return 1
           }
 
-          for intento in 1 2 3 4 5; do
-            if bash orders/mvnw -q --version >/dev/null; then exit 0; fi
-            echo "::warning::Fallo la descarga de Maven (intento ${intento}/5); reintentando con mirror..."
-            dist_dir="$(find ~/.m2/wrapper/dists -maxdepth 2 -type d -name "apache-maven-${MAVEN_VERSION}-bin" 2>/dev/null | head -n 1 || true)"
-            if [ -n "$dist_dir" ]; then
-              download_zip "${dist_dir}/${ZIP}" || true
+          for intento in 1 2 3; do
+            if download_zip "${tmp}/${ZIP}"; then
+              rm -rf "${MAVEN_HOME}" "${tmp}/unpack"
+              mkdir -p "$(dirname "${MAVEN_HOME}")" "${tmp}/unpack"
+              unzip -q "${tmp}/${ZIP}" -d "${tmp}/unpack"
+              mv "${tmp}/unpack/apache-maven-${MAVEN_VERSION}" "${MAVEN_HOME}"
+              rm -rf "${tmp}/unpack" "${tmp:?}/${ZIP}"
+              echo "Maven ${MAVEN_VERSION} instalado en ${MAVEN_HOME}"
+              exit 0
             fi
-            rm -rf ~/.m2/wrapper/dists/apache-maven-*/*/*.zip.part 2>/dev/null || true
-            sleep $((intento * 10))
+            echo "::warning::Fallo la descarga de Maven (intento ${intento}/3); reintentando..."
+            sleep $((intento * 20))
           done
 
-          # Ultimo intento: precarga manual en la ruta esperada por el wrapper y reintenta.
-          dist_dir="$(find ~/.m2/wrapper/dists -maxdepth 2 -type d -name "apache-maven-${MAVEN_VERSION}-bin" 2>/dev/null | head -n 1 || true)"
-          if [ -z "$dist_dir" ]; then
-            dist_dir="$HOME/.m2/wrapper/dists/apache-maven-${MAVEN_VERSION}-bin/manual"
-          fi
-          download_zip "${dist_dir}/${ZIP}" || true
-          if bash orders/mvnw -q --version >/dev/null; then exit 0; fi
           echo "::error::No se pudo descargar Maven desde repo.maven.apache.org ni archive.apache.org"
           exit 1
 
@@ -671,51 +759,73 @@ jobs:
             tests/e2e/pom.xml
             orders/.mvn/wrapper/maven-wrapper.properties
 
-      # El wrapper descarga Maven con wget/curl sin reintentos: un corte de Maven Central tumbaba el job.
-      # Todos los mvnw usan la misma distribucion (3.9.16), asi que basta calentarla una vez por job.
+      - name: Cache Maven distribution
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ runner.os }}-3.9.16
+
+      - name: Cache Maven distribution
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ runner.os }}-3.9.16
+
+      # El wrapper descarga Maven con wget/curl sin reintentos: un rate-limit/caida de Maven Central tumbaba el job.
+      # Todos los mvnw usan la misma distribucion (3.9.16), asi que basta instalarla una vez por job.
+      # Instalamos directo en la ruta que espera el wrapper (hash de la distributionUrl) para que no descargue.
       - name: Download Maven distribution (with retries)
         run: |
           set -euo pipefail
 
           MAVEN_VERSION=3.9.16
           ZIP="apache-maven-${MAVEN_VERSION}-bin.zip"
+          URL="https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/${ZIP}"
+          DIST_HASH=$(python3 -c "u='${URL}'; h=0
+          for c in u:
+              h=(h*31+ord(c))%4294967296
+          print(format(h,'x'))")
+          MAVEN_HOME="${HOME}/.m2/wrapper/dists/apache-maven-${MAVEN_VERSION}-bin/${DIST_HASH}"
+          if [ -x "${MAVEN_HOME}/bin/mvn" ]; then
+            echo "Maven ${MAVEN_VERSION} ya disponible en ${MAVEN_HOME}"
+            exit 0
+          fi
+
           URLS=(
-            "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/${ZIP}"
+            "$URL"
             "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/${ZIP}"
           )
 
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+
           download_zip() {
             local dest="$1"
-            local tmp="${dest}.part"
-            mkdir -p "$(dirname "$dest")"
             for url in "${URLS[@]}"; do
-              if curl -fsSL --retry 2 --retry-delay 5 --connect-timeout 20 -o "$tmp" "$url"; then
-                mv -f "$tmp" "$dest"
+              echo "Descargando ${url}"
+              if curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors --connect-timeout 30 -o "$dest" "$url"; then
                 return 0
               fi
-              rm -f "$tmp" 2>/dev/null || true
+              rm -f "$dest" 2>/dev/null || true
+              sleep 5
             done
             return 1
           }
 
-          for intento in 1 2 3 4 5; do
-            if bash orders/mvnw -q --version >/dev/null; then exit 0; fi
-            echo "::warning::Fallo la descarga de Maven (intento ${intento}/5); reintentando con mirror..."
-            dist_dir="$(find ~/.m2/wrapper/dists -maxdepth 2 -type d -name "apache-maven-${MAVEN_VERSION}-bin" 2>/dev/null | head -n 1 || true)"
-            if [ -n "$dist_dir" ]; then
-              download_zip "${dist_dir}/${ZIP}" || true
+          for intento in 1 2 3; do
+            if download_zip "${tmp}/${ZIP}"; then
+              rm -rf "${MAVEN_HOME}" "${tmp}/unpack"
+              mkdir -p "$(dirname "${MAVEN_HOME}")" "${tmp}/unpack"
+              unzip -q "${tmp}/${ZIP}" -d "${tmp}/unpack"
+              mv "${tmp}/unpack/apache-maven-${MAVEN_VERSION}" "${MAVEN_HOME}"
+              rm -rf "${tmp}/unpack" "${tmp:?}/${ZIP}"
+              echo "Maven ${MAVEN_VERSION} instalado en ${MAVEN_HOME}"
+              exit 0
             fi
-            rm -rf ~/.m2/wrapper/dists/apache-maven-*/*/*.zip.part 2>/dev/null || true
-            sleep $((intento * 10))
+            echo "::warning::Fallo la descarga de Maven (intento ${intento}/3); reintentando..."
+            sleep $((intento * 20))
           done
 
-          # Ultimo intento: precarga manual en la ruta esperada por el wrapper y reintenta.
-          dist_dir="$(find ~/.m2/wrapper/dists -maxdepth 2 -type d -name "apache-maven-${MAVEN_VERSION}-bin" 2>/dev/null | head -n 1 || true)"
-          if [ -z "$dist_dir" ]; then
-            dist_dir="$HOME/.m2/wrapper/dists/apache-maven-${MAVEN_VERSION}-bin/manual"
-          fi
-          download_zip "${dist_dir}/${ZIP}" || true
-          if bash orders/mvnw -q --version >/dev/null; then exit 0; fi
           echo "::error::No se pudo descargar Maven desde repo.maven.apache.org ni archive.apache.org"
           exit 1
 
@@ -829,51 +939,73 @@ jobs:
             **/pom.xml
             **/.mvn/wrapper/maven-wrapper.properties
 
-      # El wrapper descarga Maven con wget/curl sin reintentos: un corte de Maven Central tumbaba el job.
-      # Todos los mvnw usan la misma distribucion (3.9.16), asi que basta calentarla una vez por job.
+      - name: Cache Maven distribution
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ runner.os }}-3.9.16
+
+      - name: Cache Maven distribution
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ runner.os }}-3.9.16
+
+      # El wrapper descarga Maven con wget/curl sin reintentos: un rate-limit/caida de Maven Central tumbaba el job.
+      # Todos los mvnw usan la misma distribucion (3.9.16), asi que basta instalarla una vez por job.
+      # Instalamos directo en la ruta que espera el wrapper (hash de la distributionUrl) para que no descargue.
       - name: Download Maven distribution (with retries)
         run: |
           set -euo pipefail
 
           MAVEN_VERSION=3.9.16
           ZIP="apache-maven-${MAVEN_VERSION}-bin.zip"
+          URL="https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/${ZIP}"
+          DIST_HASH=$(python3 -c "u='${URL}'; h=0
+          for c in u:
+              h=(h*31+ord(c))%4294967296
+          print(format(h,'x'))")
+          MAVEN_HOME="${HOME}/.m2/wrapper/dists/apache-maven-${MAVEN_VERSION}-bin/${DIST_HASH}"
+          if [ -x "${MAVEN_HOME}/bin/mvn" ]; then
+            echo "Maven ${MAVEN_VERSION} ya disponible en ${MAVEN_HOME}"
+            exit 0
+          fi
+
           URLS=(
-            "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/${ZIP}"
+            "$URL"
             "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/${ZIP}"
           )
 
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+
           download_zip() {
             local dest="$1"
-            local tmp="${dest}.part"
-            mkdir -p "$(dirname "$dest")"
             for url in "${URLS[@]}"; do
-              if curl -fsSL --retry 2 --retry-delay 5 --connect-timeout 20 -o "$tmp" "$url"; then
-                mv -f "$tmp" "$dest"
+              echo "Descargando ${url}"
+              if curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors --connect-timeout 30 -o "$dest" "$url"; then
                 return 0
               fi
-              rm -f "$tmp" 2>/dev/null || true
+              rm -f "$dest" 2>/dev/null || true
+              sleep 5
             done
             return 1
           }
 
-          for intento in 1 2 3 4 5; do
-            if bash orders/mvnw -q --version >/dev/null; then exit 0; fi
-            echo "::warning::Fallo la descarga de Maven (intento ${intento}/5); reintentando con mirror..."
-            dist_dir="$(find ~/.m2/wrapper/dists -maxdepth 2 -type d -name "apache-maven-${MAVEN_VERSION}-bin" 2>/dev/null | head -n 1 || true)"
-            if [ -n "$dist_dir" ]; then
-              download_zip "${dist_dir}/${ZIP}" || true
+          for intento in 1 2 3; do
+            if download_zip "${tmp}/${ZIP}"; then
+              rm -rf "${MAVEN_HOME}" "${tmp}/unpack"
+              mkdir -p "$(dirname "${MAVEN_HOME}")" "${tmp}/unpack"
+              unzip -q "${tmp}/${ZIP}" -d "${tmp}/unpack"
+              mv "${tmp}/unpack/apache-maven-${MAVEN_VERSION}" "${MAVEN_HOME}"
+              rm -rf "${tmp}/unpack" "${tmp:?}/${ZIP}"
+              echo "Maven ${MAVEN_VERSION} instalado en ${MAVEN_HOME}"
+              exit 0
             fi
-            rm -rf ~/.m2/wrapper/dists/apache-maven-*/*/*.zip.part 2>/dev/null || true
-            sleep $((intento * 10))
+            echo "::warning::Fallo la descarga de Maven (intento ${intento}/3); reintentando..."
+            sleep $((intento * 20))
           done
 
-          # Ultimo intento: precarga manual en la ruta esperada por el wrapper y reintenta.
-          dist_dir="$(find ~/.m2/wrapper/dists -maxdepth 2 -type d -name "apache-maven-${MAVEN_VERSION}-bin" 2>/dev/null | head -n 1 || true)"
-          if [ -z "$dist_dir" ]; then
-            dist_dir="$HOME/.m2/wrapper/dists/apache-maven-${MAVEN_VERSION}-bin/manual"
-          fi
-          download_zip "${dist_dir}/${ZIP}" || true
-          if bash orders/mvnw -q --version >/dev/null; then exit 0; fi
           echo "::error::No se pudo descargar Maven desde repo.maven.apache.org ni archive.apache.org"
           exit 1
 
