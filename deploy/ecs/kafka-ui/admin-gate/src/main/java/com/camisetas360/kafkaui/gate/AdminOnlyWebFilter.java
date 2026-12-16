@@ -1,7 +1,6 @@
 package com.camisetas360.kafkaui.gate;
 
 import java.nio.charset.StandardCharsets;
-import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
@@ -42,6 +41,7 @@ public class AdminOnlyWebFilter implements WebFilter, Ordered {
 
     private final String requiredRole;
     private final Map<String, String> roleClaimByRegistration;
+    private final AccessDiagnosis diagnosis;
     private final String contextPath;
 
     /**
@@ -53,6 +53,7 @@ public class AdminOnlyWebFilter implements WebFilter, Ordered {
     public AdminOnlyWebFilter(String requiredRole, Map<String, String> roleClaimByRegistration, String contextPath) {
         this.requiredRole = requiredRole;
         this.roleClaimByRegistration = Map.copyOf(roleClaimByRegistration);
+        this.diagnosis = new AccessDiagnosis(requiredRole, roleClaimByRegistration);
         this.contextPath = normalize(contextPath);
     }
 
@@ -67,22 +68,24 @@ public class AdminOnlyWebFilter implements WebFilter, Ordered {
             return chain.filter(exchange);
         }
         return exchange.getPrincipal()
-                .map(principal -> principal instanceof AnonymousAuthenticationToken
-                        || (principal instanceof OAuth2AuthenticationToken token && isAdmin(token)))
-                .defaultIfEmpty(true)
-                .flatMap(allowed -> allowed ? chain.filter(exchange) : forbid(exchange));
+                .map(principal -> {
+                    if (principal instanceof AnonymousAuthenticationToken) {
+                        return new AccessDiagnosis.Decision(true, null);
+                    }
+                    AccessDiagnosis.Decision decision = diagnosis.evaluate(principal);
+                    if (decision.allowed()) {
+                        log.info("{}", decision.message());
+                    } else {
+                        log.info("{}", decision.message());
+                    }
+                    return decision;
+                })
+                .defaultIfEmpty(new AccessDiagnosis.Decision(true, null))
+                .flatMap(decision -> decision.allowed() ? chain.filter(exchange) : forbid(exchange));
     }
 
     boolean isAdmin(OAuth2AuthenticationToken token) {
-        String claim = roleClaimByRegistration.get(token.getAuthorizedClientRegistrationId());
-        if (claim == null) {
-            return false;
-        }
-        Object value = token.getPrincipal().getAttributes().get(claim);
-        if (value instanceof Collection<?> roles) {
-            return roles.stream().anyMatch(requiredRole::equals);
-        }
-        return requiredRole.equals(value);
+        return diagnosis.evaluate(token).allowed();
     }
 
     private String path(ServerWebExchange exchange) {
