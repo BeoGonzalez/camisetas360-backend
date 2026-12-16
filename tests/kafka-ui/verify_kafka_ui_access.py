@@ -116,6 +116,9 @@ def client() -> int:
     check("health del NLB es publico", status == 200, status)
     status, headers, _ = fetch(anonymous, BASE + "/api/clusters")
     check("sin sesion la API no responde datos", status in (302, 401), status)
+    for endpoint in ("info", "prometheus", "env", "metrics"):
+        status, _, _ = fetch(anonymous, f"{BASE}/actuator/{endpoint}")
+        check(f"actuator/{endpoint} no esta expuesto", status != 200, status)
 
     admitted = {
         "Cognito ADMIN": cognito(["ADMIN"]),

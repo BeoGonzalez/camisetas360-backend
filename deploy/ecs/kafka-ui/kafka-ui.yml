@@ -9,6 +9,14 @@
 #   lectura.
 #
 # Los ${...} los resuelve Spring desde las variables de entorno de la task definition.
+
+# Actuator: solo health (el health check del NLB). kafka-ui deja /actuator/info y /actuator/prometheus sin
+# login en su lista blanca, y la ruta /kafka-ui del API Gateway es publica: sin exponerlos responden 404.
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
 auth:
   type: OAUTH2
   oauth2:
