@@ -30,6 +30,9 @@ spring:
       mail:
         smtp:
           auth: true
+          connectiontimeout: 5000
+          timeout: 5000
+          writetimeout: 5000
           starttls:
             enable: true
             required: true
@@ -40,6 +43,16 @@ spring:
     username: ${RABBITMQ_USERNAME:camisetas360}
     password: ${RABBITMQ_PASSWORD:camisetas360_dev}
     virtual-host: ${RABBITMQ_VHOST:/camisetas360}
+    listener:
+      simple:
+        acknowledge-mode: auto
+        default-requeue-rejected: false
+        retry:
+          enabled: true
+          max-retries: 2
+          initial-interval: 2s
+          multiplier: 2
+          max-interval: 10s
 
   security:
     oauth2:

@@ -34,7 +34,7 @@ REGION=us-east-1
 ECS_CLUSTER=ecommerce-cluster
 NLB_NAME=camisetas360-nlb
 VPCLINK_NAME=camisetas360-vpclink
-FRONTEND_API=api-gateway-frontend
+FRONTEND_API="${FRONTEND_API:-api-gateway-frontend}"
 ECR_REPOSITORY=camisetas360-kafka-ui
 TASK_FAMILY=kafka-ui-task
 ECS_SERVICE=kafka-ui-service
@@ -49,11 +49,12 @@ SG_NLB_NAME=camisetas360-nlb
 SG_VPCLINK_NAME=camisetas360-vpclink
 SG_KAFKA_UI_NAME=camisetas360-kafka-ui
 COGNITO_CLIENT_NAME=camisetas360-kafka-ui
+COGNITO_POOL_NAME="${COGNITO_POOL_NAME:-camisetas360-users}"
 ADMIN_GROUP=ADMIN
 TAG_KEY=Project
 TAG_VALUE=camisetas360
 SSM_PREFIX=/camisetas360/kafka-ui
-COGNITO_ISSUER_URI="${COGNITO_ISSUER_URI:-https://cognito-idp.us-east-1.amazonaws.com/us-east-1_SmfKHFzMK}"
+COGNITO_ISSUER_URI="${COGNITO_ISSUER_URI:-}"
 ENTRA_TENANT_ID="${ENTRA_TENANT_ID:-e5372bf0-c5e3-4286-887c-79069f209c1f}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IMAGE_DIR="${SCRIPT_DIR}/../ecs/kafka-ui"
@@ -61,6 +62,15 @@ IMAGE_DIR="${SCRIPT_DIR}/../ecs/kafka-ui"
 log() { echo "$*" >&2; }
 fail() { echo "ERROR: $*" >&2; exit 1; }
 none() { [ -z "$1" ] || [ "$1" = "None" ]; }
+
+if [ -z "${COGNITO_ISSUER_URI}" ]; then
+  DISCOVERED_POOL_ID="$(aws cognito-idp list-user-pools --max-results 60 \
+    --query "UserPools[?Name=='${COGNITO_POOL_NAME}'].Id | [0]" --output text 2>/dev/null || true)"
+  if none "${DISCOVERED_POOL_ID}"; then
+    DISCOVERED_POOL_ID="us-east-1_0HA3YBVLC"
+  fi
+  COGNITO_ISSUER_URI="https://cognito-idp.${REGION}.amazonaws.com/${DISCOVERED_POOL_ID}"
+fi
 
 USER_POOL_ID="${COGNITO_ISSUER_URI##*/}"
 [[ "${USER_POOL_ID}" =~ ^us-east-1_[A-Za-z0-9]+$ ]] || fail "COGNITO_ISSUER_URI no termina en un user pool de us-east-1"
@@ -82,6 +92,10 @@ SUBNETS_CSV="$(aws elbv2 describe-load-balancers --load-balancer-arns "${NLB_ARN
   --query 'LoadBalancers[0].AvailabilityZones[].SubnetId' --output text | tr '\t' ',')"
 
 FRONTEND_ID="$(aws apigatewayv2 get-apis --query "Items[?Name=='${FRONTEND_API}'].ApiId | [0]" --output text)"
+if none "${FRONTEND_ID}" && [ "${FRONTEND_API}" = "api-gateway-frontend" ]; then
+  FRONTEND_API="camisetas360-frontend"
+  FRONTEND_ID="$(aws apigatewayv2 get-apis --query "Items[?Name=='${FRONTEND_API}'].ApiId | [0]" --output text)"
+fi
 none "${FRONTEND_ID}" && fail "no existe ${FRONTEND_API} (01-api-gateway.sh)"
 FRONTEND_URL="$(aws apigatewayv2 get-api --api-id "${FRONTEND_ID}" --query ApiEndpoint --output text)"
 BASE_URL="${FRONTEND_URL}${CONTEXT_PATH}"
@@ -144,8 +158,12 @@ aws ecr describe-repositories --repository-names "${ECR_REPOSITORY}" >/dev/null 
   log "+ repo ECR ${ECR_REPOSITORY}"
 }
 if ! aws ecr describe-images --repository-name "${ECR_REPOSITORY}" --image-ids "imageTag=${IMAGE_TAG}" >/dev/null 2>&1; then
+  DOCKER_IMAGE_DIR="${IMAGE_DIR}"
+  if command -v cygpath >/dev/null 2>&1; then
+    DOCKER_IMAGE_DIR="$(cygpath -m "${IMAGE_DIR}")"
+  fi
   command aws ecr get-login-password | docker login --username AWS --password-stdin "${REGISTRY}" >/dev/null
-  docker build -q -t "${IMAGE}" "${IMAGE_DIR}" >/dev/null
+  docker build --platform linux/amd64 -q -t "${IMAGE}" "${DOCKER_IMAGE_DIR}" >/dev/null
   docker push -q "${IMAGE}" >/dev/null
   log "+ imagen ${IMAGE}"
 else
@@ -194,6 +212,13 @@ if none "${TG_ARN}"; then
   log "+ target group ${TG_NAME}"
 else
   log "= target group ${TG_NAME}"
+  CURRENT_HEALTH_PATH="$(aws elbv2 describe-target-groups --target-group-arns "${TG_ARN}" \
+    --query 'TargetGroups[0].HealthCheckPath' --output text)"
+  if [ "${CURRENT_HEALTH_PATH}" != "${CONTEXT_PATH}/actuator/health" ]; then
+    aws elbv2 modify-target-group --target-group-arn "${TG_ARN}" \
+      --health-check-path "${CONTEXT_PATH}/actuator/health" >/dev/null
+    log "  ~ target group ${TG_NAME}: health check ${CURRENT_HEALTH_PATH} -> ${CONTEXT_PATH}/actuator/health"
+  fi
 fi
 LISTENER_ARN="$(aws elbv2 describe-listeners --load-balancer-arn "${NLB_ARN}" \
   --query "Listeners[?Port==\`${NLB_PORT}\`].ListenerArn | [0]" --output text)"

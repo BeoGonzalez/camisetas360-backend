@@ -354,15 +354,34 @@ else
   log "  + grupo de subredes ${DB_SUBNET_GROUP}"
 fi
 
+validate_db_password() {
+  case "${DB_PASSWORD}" in
+    */*|*\"*|*@*|*\'*|*' '*) fail "DB_PASSWORD no puede contener / \" @ ' ni espacios (regla de RDS)." ;;
+  esac
+  [ "${#DB_PASSWORD}" -ge 8 ] || fail "DB_PASSWORD debe tener al menos 8 caracteres."
+}
+
+active_ecs_db_password() {
+  local svc container td pw
+  while IFS=$'\t' read -r svc container; do
+    td="$(aws ecs describe-services --cluster "${ECS_CLUSTER}" --services "${svc}" \
+      --query 'services[?desiredCount>`0`].taskDefinition | [0]' --output text 2>/dev/null || true)"
+    [ -z "${td}" ] || [ "${td}" = "None" ] && continue
+    pw="$(aws ecs describe-task-definition --task-definition "${td}" --output json 2>/dev/null \
+      | jq -r --arg c "${container}" '.taskDefinition.containerDefinitions[] | select(.name == $c) | (.environment // [])[] | select(.name == "SPRING_DATASOURCE_PASSWORD") | .value' || true)"
+    if [ -n "${pw}" ]; then
+      printf '%s' "${pw}"
+      return 0
+    fi
+  done < <(jq -r '.[] | select(.["db-schema"] != "") | [.["ecs-service"], .["container-name"]] | @tsv' <<< "${CATALOG}")
+}
+
 CLUSTER_STATE="$(aws rds describe-db-clusters --db-cluster-identifier "${DB_CLUSTER_ID}" \
   --query 'DBClusters[0].Status' --output text 2>/dev/null || true)"
 
 if [ -z "${CLUSTER_STATE}" ] || [ "${CLUSTER_STATE}" = "None" ]; then
   : "${DB_PASSWORD:?Falta el secret DB_PASSWORD para crear Aurora}"
-  case "${DB_PASSWORD}" in
-    */*|*\"*|*@*|*\'*|*' '*) fail "DB_PASSWORD no puede contener / \" @ ' ni espacios (regla de RDS)." ;;
-  esac
-  [ "${#DB_PASSWORD}" -ge 8 ] || fail "DB_PASSWORD debe tener al menos 8 caracteres."
+  validate_db_password
 
   ENGINE_VERSION="$(aws rds describe-db-engine-versions --engine aurora-postgresql \
     --query "DBEngineVersions[?starts_with(EngineVersion, '16.')].EngineVersion | [-1]" --output text)"
@@ -378,11 +397,30 @@ if [ -z "${CLUSTER_STATE}" ] || [ "${CLUSTER_STATE}" = "None" ]; then
     --storage-encrypted --backup-retention-period 1 --no-deletion-protection \
     --tags "Key=${TAG_KEY},Value=${TAG_VALUE}" >/dev/null
   log "  + cluster ${DB_CLUSTER_ID} (aurora-postgresql ${ENGINE_VERSION}, base ${DB_NAME})"
-elif [ "${CLUSTER_STATE}" = "stopped" ]; then
-  aws rds start-db-cluster --db-cluster-identifier "${DB_CLUSTER_ID}" >/dev/null
-  log "  ~ cluster ${DB_CLUSTER_ID} estaba detenido: se inicia"
 else
-  log "  = cluster ${DB_CLUSTER_ID} (${CLUSTER_STATE})"
+  if [ "${CLUSTER_STATE}" = "stopped" ]; then
+    aws rds start-db-cluster --db-cluster-identifier "${DB_CLUSTER_ID}" >/dev/null
+    log "  ~ cluster ${DB_CLUSTER_ID} estaba detenido: se inicia"
+  else
+    log "  = cluster ${DB_CLUSTER_ID} (${CLUSTER_STATE})"
+  fi
+
+  if [ -n "${DB_PASSWORD:-}" ]; then
+    CURRENT_ECS_DB_PASSWORD="$(active_ecs_db_password || true)"
+    if [ -n "${CURRENT_ECS_DB_PASSWORD}" ] && [ "${CURRENT_ECS_DB_PASSWORD}" != "${DB_PASSWORD}" ]; then
+      validate_db_password
+      if [ "${SYNC_DB_PASSWORD:-false}" = "true" ]; then
+        aws rds wait db-cluster-available --db-cluster-identifier "${DB_CLUSTER_ID}"
+        aws rds modify-db-cluster --db-cluster-identifier "${DB_CLUSTER_ID}" \
+          --master-user-password "${DB_PASSWORD}" --apply-immediately >/dev/null
+        sleep 5
+        aws rds wait db-cluster-available --db-cluster-identifier "${DB_CLUSTER_ID}"
+        log "  ~ cluster ${DB_CLUSTER_ID}: contrasena de ${DB_USERNAME} sincronizada con DB_PASSWORD"
+      else
+        fail "El secret DB_PASSWORD no coincide con la contrasena actual de los servicios activos en ECS/Aurora. Ejecuta el deploy con services=all (o sync_db_password=true) para sincronizar Aurora y todos los servicios, o corrige DB_PASSWORD en GitHub Secrets."
+      fi
+    fi
+  fi
 fi
 
 if aws rds describe-db-instances --db-instance-identifier "${DB_INSTANCE_ID}" >/dev/null 2>&1; then

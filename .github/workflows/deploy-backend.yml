@@ -17,6 +17,11 @@ on:
         required: false
         default: "all"
         type: string
+      sync_db_password:
+        description: "Sincronizar la contrasena maestra de Aurora con DB_PASSWORD (automatico con services=all)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -72,12 +77,14 @@ jobs:
     outputs:
       services: ${{ steps.catalog.outputs.services }}
       catalog: ${{ steps.catalog.outputs.catalog }}
+      sync_db_password: ${{ steps.catalog.outputs.sync_db_password }}
 
     steps:
       - name: Build service catalog
         id: catalog
         env:
           REQUESTED: ${{ inputs.services || 'all' }}
+          SYNC_DB_PASSWORD_INPUT: ${{ inputs.sync_db_password || false }}
         run: |
           set -euo pipefail
 
@@ -114,6 +121,11 @@ jobs:
           echo "services=${SELECTED}" >> "${GITHUB_OUTPUT}"
           # El aprovisionamiento siempre asegura el catalogo completo.
           echo "catalog=$(jq -c . <<< "${CATALOG}")" >> "${GITHUB_OUTPUT}"
+          if [ "${REQUESTED}" = "all" ] || [ "${SYNC_DB_PASSWORD_INPUT}" = "true" ]; then
+            echo "sync_db_password=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "sync_db_password=false" >> "${GITHUB_OUTPUT}"
+          fi
 
       - name: Validate repository variables and secrets
         env:
@@ -319,9 +331,9 @@ jobs:
           DB_NAME: ${{ vars.DB_NAME || 'ecommerce' }}
           DB_USERNAME: ${{ vars.DB_USERNAME || 'dbadmin' }}
           DB_INSTANCE_CLASS: ${{ vars.DB_INSTANCE_CLASS || 'db.t4g.medium' }}
-          # Solo para CREAR Aurora (contrasena maestra). Los contenedores la reciben
-          # a mano en su task definition (SPRING_DATASOURCE_PASSWORD).
+          # Contrasena maestra de Aurora (y SPRING_DATASOURCE_PASSWORD de los servicios con BD).
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          SYNC_DB_PASSWORD: ${{ needs.preflight.outputs.sync_db_password }}
         run: bash deploy/aws/provision.sh
 
   # ============================================================
@@ -678,6 +690,10 @@ jobs:
           KAFKA="${KAFKA_BOOTSTRAP_SERVERS:-${NLB_DNS}:9092}"
           # carrito valida precios contra catalog por el NLB (listener 8080).
           CATALOG_BASE_URL="${CATALOG_BASE_URL:-http://${NLB_DNS}:8080}"
+          # Evita '//' en WEBPAY_RETURN_URL/RESULTADO_URL y '/' final en WEBSOCKET_ALLOWED_ORIGINS.
+          while [[ "${FRONTEND_ORIGIN}" == */ ]]; do
+            FRONTEND_ORIGIN="${FRONTEND_ORIGIN%/}"
+          done
 
           jq \
             --arg service "${SERVICE}" \
